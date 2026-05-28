@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>リサジュー曲線アニメ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: linear-gradient(135deg, #09090b 0%, #18181b 50%, #1e293b 100%); min-height: 100vh; }
+  canvas { background: radial-gradient(circle at center, #18181b 0%, #09090b 100%); border: 1px solid #3f3f46; }
+  input[type=range] { accent-color: #f472b6; }
+</style>
+</head>
+<body class="text-zinc-100 font-sans">
+<main class="max-w-3xl mx-auto p-6">
+  <header class="mb-6 text-center">
+    <h1 class="text-4xl font-bold bg-gradient-to-r from-fuchsia-400 via-cyan-300 to-amber-300 bg-clip-text text-transparent drop-shadow">リサジュー曲線アニメ</h1>
+    <p class="text-zinc-400 text-sm mt-1">x = A sin(at + δ), y = B sin(bt) を描画</p>
+  </header>
+
+  <section class="bg-zinc-900/80 backdrop-blur rounded-2xl p-4 shadow-2xl border border-zinc-700/50">
+    <canvas id="cv" width="500" height="500" class="mx-auto block rounded-lg" aria-label="リサジュー曲線描画キャンバス"></canvas>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
+      <div>
+        <label class="flex justify-between text-sm" for="aSlider">係数 a: <span id="aVal" class="font-bold text-fuchsia-300">3</span></label>
+        <input type="range" min="1" max="10" step="1" value="3" id="aSlider" class="w-full" aria-label="係数 a を 1〜10 で調整" />
+      </div>
+      <div>
+        <label class="flex justify-between text-sm" for="bSlider">係数 b: <span id="bVal" class="font-bold text-cyan-300">2</span></label>
+        <input type="range" min="1" max="10" step="1" value="2" id="bSlider" class="w-full" aria-label="係数 b を 1〜10 で調整" />
+      </div>
+      <div>
+        <label class="flex justify-between text-sm" for="dSlider">位相 δ: <span id="dVal" class="font-bold text-amber-300">0.00</span> rad</label>
+        <input type="range" min="0" max="6.2832" step="0.01" value="0" id="dSlider" class="w-full" aria-label="位相 δ をラジアンで調整" />
+      </div>
+      <div>
+        <label class="flex justify-between text-sm" for="sSlider">速度: <span id="sVal" class="font-bold text-emerald-300">1.0</span>x</label>
+        <input type="range" min="0.1" max="3" step="0.1" value="1" id="sSlider" class="w-full" aria-label="アニメ速度を調整" />
+      </div>
+    </div>
+
+    <div class="flex flex-wrap gap-2 mt-4">
+      <button id="playBtn" class="flex-1 bg-fuchsia-500 hover:bg-fuchsia-400 text-zinc-950 font-bold py-3 rounded-lg shadow transition" aria-label="再生または一時停止">一時停止</button>
+      <button id="clearBtn" class="flex-1 bg-zinc-700 hover:bg-zinc-600 text-zinc-100 font-bold py-3 rounded-lg shadow transition" aria-label="軌跡をクリアして最初から描画">クリア</button>
+      <button id="saveBtn" class="flex-1 bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold py-3 rounded-lg shadow transition" aria-label="現在の係数をプリセット保存">プリセット保存</button>
+    </div>
+
+    <div class="mt-4">
+      <h2 class="text-sm font-bold text-zinc-400 mb-2">保存プリセット</h2>
+      <ul id="presets" class="space-y-1 text-sm" aria-live="polite"></ul>
+    </div>
+
+    <div id="status" class="mt-3 text-center text-sm text-zinc-400 min-h-[1.25rem]" role="status" aria-live="polite"></div>
+  </section>
+
+  <footer class="text-center text-xs text-zinc-500 mt-6">localStorage: lissajous-curve-anim:presets</footer>
+</main>
+
+<script>
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const PRESET_KEY = 'lissajous-curve-anim:presets';
+
+  const canvas = document.getElementById('cv');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const Rx = W * 0.4, Ry = H * 0.4;
+
+  const aSlider = document.getElementById('aSlider');
+  const bSlider = document.getElementById('bSlider');
+  const dSlider = document.getElementById('dSlider');
+  const sSlider = document.getElementById('sSlider');
+  const aVal = document.getElementById('aVal');
+  const bVal = document.getElementById('bVal');
+  const dVal = document.getElementById('dVal');
+  const sVal = document.getElementById('sVal');
+  const playBtn = document.getElementById('playBtn');
+  const statusEl = document.getElementById('status');
+  const presetsEl = document.getElementById('presets');
+
+  let a = 3, b = 2, d = 0, speed = 1;
+  let t = 0;
+  let playing = true;
+  const trail = [];
+  const MAX_TRAIL = 600;
+
+  function syncLabels() {
+    aVal.textContent = String(a);
+    bVal.textContent = String(b);
+    dVal.textContent = d.toFixed(2);
+    sVal.textContent = speed.toFixed(1);
+  }
+
+  function clearTrail() { trail.length = 0; t = 0; }
+
+  function step() {
+    if (playing) {
+      const x = cx + Rx * Math.sin(a * t + d);
+      const y = cy + Ry * Math.sin(b * t);
+      trail.push({ x, y, hue: (t * 30) % 360 });
+      if (trail.length > MAX_TRAIL) trail.shift();
+      t += 0.02 * speed;
+    }
+
+    ctx.fillStyle = 'rgba(9,9,11,0.15)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 描画
+    for (let i = 1; i < trail.length; i++) {
+      const p0 = trail[i-1], p1 = trail[i];
+      ctx.strokeStyle = `hsl(${p1.hue}, 80%, 60%)`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+
+    // 先端の光点
+    if (trail.length > 0) {
+      const head = trail[trail.length - 1];
+      ctx.fillStyle = `hsl(${head.hue}, 100%, 70%)`;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    requestAnimationFrame(step);
+  }
+
+  aSlider.addEventListener('input', e => { a = Number(e.target.value); syncLabels(); clearTrail(); });
+  bSlider.addEventListener('input', e => { b = Number(e.target.value); syncLabels(); clearTrail(); });
+  dSlider.addEventListener('input', e => { d = Number(e.target.value); syncLabels(); clearTrail(); });
+  sSlider.addEventListener('input', e => { speed = Number(e.target.value); syncLabels(); });
+
+  playBtn.addEventListener('click', () => {
+    playing = !playing;
+    playBtn.textContent = playing ? '一時停止' : '再生';
+    statusEl.textContent = playing ? '再生中' : '一時停止中';
+  });
+
+  document.getElementById('clearBtn').addEventListener('click', () => {
+    clearTrail();
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, W, H);
+    statusEl.textContent = '軌跡をクリアしました';
+  });
+
+  document.getElementById('saveBtn').addEventListener('click', () => {
+    const list = JSON.parse(localStorage.getItem(PRESET_KEY) || '[]');
+    list.push({ a, b, d: Number(d.toFixed(2)), savedAt: new Date().toISOString().slice(0,16).replace('T',' ') });
+    localStorage.setItem(PRESET_KEY, JSON.stringify(list));
+    renderPresets();
+    statusEl.textContent = `プリセット保存: a=${a}, b=${b}, δ=${d.toFixed(2)}`;
+  });
+
+  function renderPresets() {
+    const list = JSON.parse(localStorage.getItem(PRESET_KEY) || '[]');
+    presetsEl.innerHTML = '';
+    if (list.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = '（保存なし）';
+      li.className = 'text-zinc-600';
+      presetsEl.appendChild(li);
+      return;
+    }
+    list.forEach((p, i) => {
+      const li = document.createElement('li');
+      li.className = 'flex items-center gap-2 bg-zinc-800/60 rounded px-2 py-1';
+      const span = document.createElement('span');
+      span.className = 'flex-1';
+      span.textContent = `#${i+1} a=${p.a}, b=${p.b}, δ=${p.d}  (${p.savedAt})`;
+      const load = document.createElement('button');
+      load.className = 'text-xs bg-fuchsia-500/20 hover:bg-fuchsia-500/40 text-fuchsia-200 px-2 py-1 rounded';
+      load.textContent = '読込';
+      load.setAttribute('aria-label', `プリセット ${i+1} を読み込み`);
+      load.addEventListener('click', () => {
+        a = p.a; b = p.b; d = p.d;
+        aSlider.value = a; bSlider.value = b; dSlider.value = d;
+        syncLabels(); clearTrail();
+        statusEl.textContent = `プリセット #${i+1} を読込`;
+      });
+      const del = document.createElement('button');
+      del.className = 'text-xs bg-red-500/20 hover:bg-red-500/40 text-red-200 px-2 py-1 rounded';
+      del.textContent = '削除';
+      del.setAttribute('aria-label', `プリセット ${i+1} を削除`);
+      del.addEventListener('click', () => {
+        const arr = JSON.parse(localStorage.getItem(PRESET_KEY) || '[]');
+        arr.splice(i, 1);
+        localStorage.setItem(PRESET_KEY, JSON.stringify(arr));
+        renderPresets();
+      });
+      li.appendChild(span); li.appendChild(load); li.appendChild(del);
+      presetsEl.appendChild(li);
+    });
+  }
+
+  syncLabels();
+  renderPresets();
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(0, 0, W, H);
+  step();
+</script>
+</body>
+</html>
